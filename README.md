@@ -36,14 +36,27 @@ with BanklinkV2(api_key=os.environ["BANKLINK_API_KEY"]) as client:
 Implement the login, one-time PIN and progress functions in your application.
 For a saved connection, back up a seed before registering it with
 `client.keys.init(seed)`. Relink with `client.profiles.create()` or
-`client.link_requests.create()`. Load the seed as `key` and call
-`client.profiles.sync(profile_id)` from your own scheduler.
+`client.link_requests.create()`. Load the seed as `key` for later refreshes.
+
+From 0.5.0, saved hosted links fetch transactions for all accounts during sign-in.
+Collect the first batch once, within 24 hours of completion.
+
+```python
+link = client.link_requests.create(reference="customer-4821", fetch_transactions=True)
+# Send link["url"] unchanged and wait for completion.
+result = client.link_requests.result(link["id"])
+data = result["data"]
+profile_id = result["profileId"]
+```
+
+Each successful live fetch costs one credit per started ten accounts, or one credit
+for all accounts on trial. Call `client.profiles.sync(profile_id)` only for a later
+refresh. For setup alone or remembered FNB account selection, use
+`fetch_transactions=False`. Omit this option for one-time access requests.
 
 Use the [Python v2 guide](https://docs.banklink.co.za/v2/python) for the full
-method reference, progress callbacks and hosted-result collection. Move
-recurring fetches before Banklink-key saved logins and Pulses end at
-**00:00 SAST on 10 December 2026**. See the
-[migration guide](https://docs.banklink.co.za/v2/migrating).
+method reference, progress callbacks and hosted-result collection. The
+[migration guide](https://docs.banklink.co.za/v2/migrating) covers recurring fetches.
 
 ## v1 quickstart
 

@@ -148,17 +148,19 @@ class HostedRequests(_Resources):
         self, *, reference: str, bank_id: str | None = None, customer_key_id: str | None = None,
         date_from: str | None = None, date_to: str | None = None, expires_at: str | None = None,
         redirect_url: str | None = None, webhook_url: str | None = None,
+        fetch_transactions: bool | None = None,
     ) -> dict[str, Any]:
         """Create a hosted request and return its URL and metadata.
 
         The URL ends in ``#protocol=v2&kid=ck_...``: the customer key the hosted page
         will lock the login to. Send it unchanged. Pass ``customer_key_id`` for the
-        strongest binding.
+        strongest binding. Saved links fetch transactions during sign-in by default.
+        Set fetch_transactions=False for a setup-only link. Omit it for one-off access.
         """
         return self._call("create", _present(
             reference=reference, bankId=bank_id, customerKeyId=customer_key_id,
             dateFrom=date_from, dateTo=date_to, expiresAt=expires_at,
-            redirectUrl=redirect_url, webhookUrl=webhook_url,
+            redirectUrl=redirect_url, webhookUrl=webhook_url, fetchTransactions=fetch_transactions,
         ))
 
     def get(self, request_id: str) -> dict[str, Any]:

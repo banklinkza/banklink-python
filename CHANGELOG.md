@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.5.0 — 2026-12-12
+
+- Saved hosted links now fetch transactions in the same sign-in. Collect the first batch with `link_requests.result(id)`. Use `fetch_transactions=False` for account setup only. Successful live fetches use credits. The bundled v2 runtime is built from `@banklink/sdk` 0.9.0.
+
+## 0.4.0
 
 - Hosted requests: `link_requests.create` / `access_requests.create` (and `get`)
   return a `url` ending in `#protocol=v2&kid=ck_…`, naming the customer key the

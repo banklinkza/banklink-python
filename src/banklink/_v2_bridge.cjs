@@ -9997,6 +9997,18 @@ function assertCustomerPublicKey(k) {
   return { kid: c.kid, encPub: c.encPub, sigPub: c.sigPub };
 }
 var ed25519PublicKey = (privateKey) => b64u(ed25519.getPublicKey(privateKey));
+function generateX25519KeyPair(opts2 = {}) {
+  const privateKey = (opts2.rng ?? defaultRng)(32);
+  return { privateKey, publicKey: b64u(x25519.getPublicKey(privateKey)) };
+}
+function generateXWingKeyPair(opts2 = {}) {
+  const privateKey = (opts2.rng ?? defaultRng)(32);
+  return { privateKey, publicKey: b64u(ml_kem768_x25519.keygen(privateKey).publicKey) };
+}
+function generateChooserKeys(opts2 = {}) {
+  const kp = opts2.postQuantum === false ? generateX25519KeyPair(opts2) : generateXWingKeyPair(opts2);
+  return { encPub: kp.publicKey, encPriv: kp.privateKey };
+}
 function signingPublicKey(privateKey) {
   if (privateKey.length === 32) return b64u(ed25519.getPublicKey(privateKey));
   if (privateKey.length !== HYBRID_SIG_PRIVATE_KEY_LENGTH) fail("key_invalid", "bad signing key length");
@@ -10103,12 +10115,47 @@ function assertFields(fields) {
   }
   return fields;
 }
+var MAX_MEMORY_ACCOUNTS = 50;
+function memoryKey(number, profile) {
+  const digits = number.replace(/\D/g, "");
+  return digits.length < 4 ? null : `${digits}\0${profile ?? ""}`;
+}
+var isPlainObject = (o) => !!o && typeof o === "object" && !Array.isArray(o);
+var onlyKeys = (o, keys) => Object.keys(o).every((k) => keys.includes(k));
+function assertMemoryList(a) {
+  if (!Array.isArray(a) || a.length < 1 || a.length > MAX_MEMORY_ACCOUNTS) fail("format_invalid", "bad account memory");
+  const keys = /* @__PURE__ */ new Set();
+  const list = a.map((e) => {
+    if (!isPlainObject(e) || !onlyKeys(e, ["number", "profile"]) || typeof e.number !== "string" || e.number.length < 4 || e.number.length > 40 || e.profile !== void 0 && (typeof e.profile !== "string" || e.profile.length > 120)) fail("format_invalid", "bad account memory");
+    const key = memoryKey(e.number, e.profile);
+    if (key === null || keys.has(key)) fail("format_invalid", "bad account memory");
+    keys.add(key);
+    return compact({ number: e.number, profile: e.profile });
+  });
+  return { list, keys };
+}
+function assertAccountMemory(m) {
+  if (isPlainObject(m) && "pending" in m) {
+    if (!onlyKeys(m, ["v", "pending"]) || m.v !== 1 || m.pending !== true) fail("format_invalid", "bad account memory");
+    return { v: 1, pending: true };
+  }
+  if (!isPlainObject(m) || !onlyKeys(m, ["v", "at", "chosen", "offered"]) || m.v !== 1 || !isTimestamp(m.at)) fail("format_invalid", "bad account memory");
+  const chosen = assertMemoryList(m.chosen);
+  const offered = assertMemoryList(m.offered);
+  for (const k of chosen.keys) if (!offered.keys.has(k)) fail("format_invalid", "bad account memory");
+  return { v: 1, at: m.at, chosen: chosen.list, offered: offered.list };
+}
 function assertPlaintext(p) {
   const x = p;
-  if (!x || x.v !== 1) fail("format_invalid", "bad credential plaintext");
+  if (!x || x.v !== 1 && x.v !== 2 || x.v === 2 !== (x.accounts !== void 0)) fail("format_invalid", "bad credential plaintext");
   assertFields(x.fields);
   if (x.device !== void 0 && (typeof x.device !== "object" || x.device === null || Array.isArray(x.device))) fail("format_invalid", "bad device state");
-  return compact({ v: 1, fields: x.fields, device: x.device });
+  const accounts = x.accounts === void 0 ? void 0 : assertAccountMemory(x.accounts);
+  return compact({ v: x.v, fields: x.fields, device: x.device, accounts });
+}
+function plaintextToWrite(p) {
+  if (!p || typeof p !== "object" || p.v !== 1 && p.v !== 2) fail("format_invalid", "bad credential plaintext");
+  return assertPlaintext({ ...p, v: p.accounts === void 0 ? 1 : 2 });
 }
 function assertMeta(m) {
   if (!m || typeof m.orgId !== "string" || !m.orgId || typeof m.profileId !== "string" || !m.profileId || typeof m.bankId !== "string" || !m.bankId || !Number.isSafeInteger(m.credentialVersion) || m.credentialVersion < 1) {
@@ -10129,7 +10176,7 @@ var cAad = (meta) => signingBytes("bl/c/v1", assertMeta(meta));
 var wAad = (kid, meta) => signingBytes("bl/w/v1", { kid, orgId: meta.orgId, profileId: meta.profileId, credentialVersion: meta.credentialVersion });
 function encryptC(plaintext, dek, meta, opts2 = {}) {
   if (dek.length !== 32) fail("format_invalid", "dek must be 32 bytes");
-  const padded = padPlaintext(utf8(JSON.stringify(assertPlaintext(plaintext))));
+  const padded = padPlaintext(utf8(JSON.stringify(plaintextToWrite(plaintext))));
   const nonce = (opts2.rng ?? defaultRng)(12);
   const ct = gcm(dek, nonce, cAad(meta)).encrypt(padded);
   padded.fill(0);
@@ -10261,6 +10308,9 @@ function verifyTicket(ticket, signature, hosts, expect, opts2 = {}) {
   }
   return t;
 }
+var ACCOUNT_REF_RE = /^[a-z0-9]{1,16}$/;
+var MAX_CHOICE_ACCOUNTS = 50;
+var isRefList = (a) => Array.isArray(a) && a.length >= 1 && a.length <= MAX_CHOICE_ACCOUNTS && a.every((r) => typeof r === "string" && ACCOUNT_REF_RE.test(r)) && new Set(a).size === a.length;
 var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 function assertRequestParams(r) {
   const x = r;
@@ -10277,6 +10327,19 @@ var keyOrFail = (k) => {
     fail("release_invalid");
   }
 };
+function assertChooser(c, ticket, customer, request) {
+  const x = c;
+  if (!x || typeof x !== "object" || Array.isArray(x) || typeof x.encPub !== "string") fail("release_invalid");
+  try {
+    decodeEncPublicKey(x.encPub);
+  } catch {
+    fail("release_invalid");
+  }
+  if (ticket.operation !== "sync" && ticket.operation !== "link") fail("release_invalid");
+  if (request?.accounts !== void 0 && request.accounts.length > 0) fail("release_invalid");
+  if (isPostQuantumEncKey(customer.encPub) && !isPostQuantumEncKey(x.encPub)) fail("release_invalid");
+  return { encPub: x.encPub };
+}
 function assertRelease(r, ticket) {
   const x = r;
   const th = ticketHash(ticket);
@@ -10284,13 +10347,20 @@ function assertRelease(r, ticket) {
   const base = { v: 1, type: "bl.release", ticketHash: th };
   if (x.mode === "otp") {
     if (typeof x.otp !== "string" || x.otp.length < 1 || x.otp.length > 32) fail("release_invalid");
-    if (x.dek !== void 0 || x.fields !== void 0 || x.customer !== void 0 || x.rekeyTo !== void 0 || x.request !== void 0) fail("release_invalid");
+    if (x.dek !== void 0 || x.fields !== void 0 || x.customer !== void 0 || x.rekeyTo !== void 0 || x.request !== void 0 || x.chooser !== void 0 || x.accounts !== void 0 || x.remember !== void 0 || x.saveTo !== void 0) fail("release_invalid");
     return { ...base, mode: "otp", otp: x.otp };
+  }
+  if (x.mode === "choice") {
+    if (!isRefList(x.accounts)) fail("release_invalid");
+    if (x.remember !== void 0 && typeof x.remember !== "boolean") fail("release_invalid");
+    if (x.dek !== void 0 || x.fields !== void 0 || x.device !== void 0 || x.otp !== void 0 || x.customer !== void 0 || x.rekeyTo !== void 0 || x.request !== void 0 || x.chooser !== void 0 || x.saveTo !== void 0) fail("release_invalid");
+    return compact({ ...base, mode: "choice", accounts: [...x.accounts], remember: x.remember });
   }
   if (x.mode !== ticket.releaseMode) fail("release_invalid");
   const customer = keyOrFail(x.customer);
   const request = x.request === void 0 ? void 0 : assertRequestParams(x.request);
-  if (x.otp !== void 0) fail("release_invalid");
+  if (x.otp !== void 0 || x.accounts !== void 0 || x.remember !== void 0) fail("release_invalid");
+  const chooser = x.chooser === void 0 ? void 0 : assertChooser(x.chooser, ticket, customer, request);
   if (x.mode === "dek") {
     if (typeof x.dek !== "string") fail("release_invalid");
     try {
@@ -10298,7 +10368,7 @@ function assertRelease(r, ticket) {
     } catch {
       fail("release_invalid");
     }
-    if (x.fields !== void 0 || x.device !== void 0) fail("release_invalid");
+    if (x.fields !== void 0 || x.device !== void 0 || x.saveTo !== void 0) fail("release_invalid");
     let rekeyTo;
     if (ticket.operation === "rekey") {
       rekeyTo = keyOrFail(x.rekeyTo);
@@ -10308,7 +10378,7 @@ function assertRelease(r, ticket) {
     } else if (x.rekeyTo !== void 0) {
       fail("release_invalid");
     }
-    return compact({ ...base, mode: "dek", dek: x.dek, customer, rekeyTo, request });
+    return compact({ ...base, mode: "dek", dek: x.dek, customer, rekeyTo, request, chooser });
   }
   try {
     assertFields(x.fields);
@@ -10317,7 +10387,16 @@ function assertRelease(r, ticket) {
   }
   if (x.dek !== void 0 || x.rekeyTo !== void 0) fail("release_invalid");
   if (x.device !== void 0 && (typeof x.device !== "object" || x.device === null || Array.isArray(x.device))) fail("release_invalid");
-  return compact({ ...base, mode: "fields", fields: x.fields, device: x.device, customer, request });
+  const savedLink = ticket.operation === "link" && ticket.profileId !== null;
+  let saveTo;
+  if (x.saveTo !== void 0) {
+    if (!savedLink) fail("release_invalid");
+    saveTo = keyOrFail(x.saveTo);
+    if (saveTo.encPub !== customer.encPub) fail("release_invalid");
+    if (isPostQuantumEncKey(customer.encPub) && !isPostQuantumEncKey(saveTo.encPub)) fail("release_invalid");
+  }
+  if (chooser && savedLink && !saveTo) fail("release_invalid");
+  return compact({ ...base, mode: "fields", fields: x.fields, device: x.device, customer, saveTo, request, chooser });
 }
 async function sealRelease(release, ticket, opts2 = {}) {
   const t = assertTicket(ticket);
@@ -10355,6 +10434,32 @@ async function openResult(sealed, keys, th, expect) {
   if (!r || r.v !== 1 || r.type !== "bl.result" || r.jobId !== expect.jobId) fail("decrypt_failed");
   return r;
 }
+var ACCOUNTS_INFO = "bl/accounts/v1";
+var isStr = (s, max) => typeof s === "string" && s.length <= max;
+function assertAccountsPayload(p, code = "format_invalid") {
+  const x = p;
+  if (!x || typeof x !== "object" || Array.isArray(x) || x.v !== 1 || x.type !== "bl.accounts" || typeof x.jobId !== "string" || x.jobId.length < 1 || x.jobId.length > 128 || !isTimestamp(x.choiceExpiresAt)) fail(code);
+  if (x.max !== void 0 && !(Number.isSafeInteger(x.max) && x.max >= 1)) fail(code);
+  if (!Array.isArray(x.accounts) || x.accounts.length < 1 || x.accounts.length > MAX_CHOICE_ACCOUNTS) fail(code);
+  const accounts = x.accounts.map((a) => {
+    if (!a || typeof a !== "object" || Array.isArray(a) || typeof a.ref !== "string" || !ACCOUNT_REF_RE.test(a.ref) || !isStr(a.name, 120) || !isStr(a.number, 40) || a.type !== void 0 && !isStr(a.type, 40) || a.profile !== void 0 && !isStr(a.profile, 120) || a.remembered !== void 0 && a.remembered !== true) fail(code);
+    return compact({ ref: a.ref, name: a.name, number: a.number, type: a.type, profile: a.profile, remembered: a.remembered });
+  });
+  if (new Set(accounts.map((a) => a.ref)).size !== accounts.length) fail(code);
+  return compact({ v: 1, type: "bl.accounts", jobId: x.jobId, choiceExpiresAt: x.choiceExpiresAt, max: x.max, accounts });
+}
+async function openAccounts(sealed, chooser, th, expect) {
+  const pt = await hpkeOpen(chooser.encPriv, chooser.encPub, ACCOUNTS_INFO, utf8(th), sealed, "decrypt_failed");
+  let parsed;
+  try {
+    parsed = JSON.parse(fromUtf8(pt));
+  } catch {
+    fail("decrypt_failed");
+  }
+  const r = assertAccountsPayload(parsed, "decrypt_failed");
+  if (r.jobId !== expect.jobId) fail("decrypt_failed");
+  return r;
+}
 async function customerBuildRelease(req, keys, input, opts2) {
   if (!req || typeof req !== "object") fail("format_invalid", "bad release request");
   const mode = req.releaseMode;
@@ -10389,7 +10494,9 @@ async function customerBuildRelease(req, keys, input, opts2) {
         dek: b64u(dek),
         customer: publicPart(keys),
         ...ticket.operation === "rekey" ? { rekeyTo: assertCustomerPublicKey(input.rekeyTo) } : {},
-        ...input.request ? { request: input.request } : {}
+        ...input.saveTo ? { saveTo: input.saveTo } : {},
+        ...input.request ? { request: input.request } : {},
+        ...input.chooser ? { chooser: input.chooser } : {}
       };
     } else {
       release = {
@@ -10400,7 +10507,9 @@ async function customerBuildRelease(req, keys, input, opts2) {
         fields: input.fields,
         customer: publicPart(keys),
         ...input.device ? { device: input.device } : {},
-        ...input.request ? { request: input.request } : {}
+        ...input.saveTo ? { saveTo: input.saveTo } : {},
+        ...input.request ? { request: input.request } : {},
+        ...input.chooser ? { chooser: input.chooser } : {}
       };
     }
     const sealedRelease = await sealRelease(release, ticket, opts2);
@@ -10413,6 +10522,20 @@ async function customerBuildRelease(req, keys, input, opts2) {
 async function customerBuildOtpRelease(ticket, otp, opts2 = {}) {
   const t = assertTicket(ticket);
   return sealRelease({ v: 1, type: "bl.release", ticketHash: ticketHash(t), mode: "otp", otp }, t, opts2);
+}
+async function customerBuildChoiceRelease(ticket, refs, opts2 = {}) {
+  const t = assertTicket(ticket);
+  return sealRelease({
+    v: 1,
+    type: "bl.release",
+    ticketHash: ticketHash(t),
+    mode: "choice",
+    accounts: refs,
+    ...opts2.remember !== void 0 ? { remember: opts2.remember } : {}
+  }, t, opts2);
+}
+async function customerOpenAccounts(sealed, chooser, th, jobId) {
+  return openAccounts(sealed, chooser, th, { jobId });
 }
 async function customerOpenResult(sealedResult, keys, th, jobId) {
   return (await openResult(sealedResult, keys, th, { jobId })).data;
@@ -10514,7 +10637,12 @@ var JobExpiredError = class extends CeremonyError2 {
     super("job_expired");
   }
 };
-var safeCodes = /* @__PURE__ */ new Set(["unauthorized", "forbidden", "key_exists", "profile_exists", "profile_not_found", "job_not_found", "job_exists", "approval_invalid", "worker_busy", "payload_too_large", "rotation_incomplete", "rotation_conflict", "invalid_request", "not_found", "bank_unavailable", "otp_invalid", "decrypt_failed", "release_invalid", "worker_session_lost", "rate_limited", "ip_not_allowed", "test_key_not_supported", "org_not_verified", "request_not_completed", "result_unavailable", "customer_key_required", "customer_key_not_found", "customer_key_not_active", "request_unavailable", "sandbox_limit"]);
+var ChoiceRequiredError = class extends CeremonyError2 {
+  constructor() {
+    super("choice_required");
+  }
+};
+var safeCodes = /* @__PURE__ */ new Set(["unauthorized", "forbidden", "key_exists", "profile_exists", "profile_not_found", "job_not_found", "job_exists", "approval_invalid", "worker_busy", "payload_too_large", "rotation_incomplete", "rotation_conflict", "invalid_request", "not_found", "bank_unavailable", "otp_invalid", "decrypt_failed", "release_invalid", "worker_session_lost", "rate_limited", "ip_not_allowed", "test_key_not_supported", "org_not_verified", "request_not_completed", "result_unavailable", "customer_key_required", "customer_key_not_found", "customer_key_not_active", "request_unavailable", "sandbox_limit", "choice_invalid", "choice_expired", "rotation_blocked_by_browser_logins"]);
 function error(code, status = 0) {
   if (code === "key_required") return new KeyRequiredError();
   if (code === "kid_mismatch") return new KeyMismatchError();
@@ -10522,6 +10650,7 @@ function error(code, status = 0) {
   if (code === "bank_login_failed") return new BankLoginFailedError();
   if (code === "online_banking_disabled") return new OnlineBankingDisabledError();
   if (code === "approval_not_given") return new ApprovalNotGivenError();
+  if (code === "choice_required") return new ChoiceRequiredError();
   return new CeremonyError2(typeof code === "string" && safeCodes.has(code) ? code : "api_error", status);
 }
 var SANDBOX_ROOT_KEYS = Object.freeze([
@@ -10531,6 +10660,8 @@ var isTestKey = (apiKey) => apiKey.startsWith("sk_test_");
 var SANDBOX_USERNAMES = /* @__PURE__ */ new Set([
   "user_good",
   "user_many",
+  "user_single",
+  "user_profiles",
   "user_bad",
   "user_locked",
   "user_banking_off",
@@ -10631,10 +10762,10 @@ var BanklinkV2 = class {
     }
   }
   /** 429 means the request was refused before it was handled, so it is safe to resend (even a POST). */
-  async http(path, method = "GET", body, signal) {
+  async http(path, method = "GET", body, signal, headers) {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.request(path, method, body, signal);
+        return await this.request(path, method, body, signal, headers);
       } catch (e) {
         if (!(e instanceof CeremonyError2) || e.code !== "rate_limited" || attempt >= 4) throw e;
         const after = e.retryAfterMs;
@@ -10652,10 +10783,10 @@ var BanklinkV2 = class {
       }
     }
   }
-  async request(path, method, body, signal) {
+  async request(path, method, body, signal, headers) {
     const timeout = AbortSignal.timeout(this.options.requestTimeoutMs ?? 1e4);
     try {
-      const response = await (this.options.fetch ?? fetch)(this.base + path, { method, redirect: "error", headers: { Authorization: `Bearer ${this.options.apiKey}`, "Content-Type": "application/json", "Banklink-PQ": "1" }, body: body === void 0 ? void 0 : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      const response = await (this.options.fetch ?? fetch)(this.base + path, { method, redirect: "error", headers: { ...headers, Authorization: `Bearer ${this.options.apiKey}`, "Content-Type": "application/json", "Banklink-PQ": "1" }, body: body === void 0 ? void 0 : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       const reader = response.body?.getReader();
       let size = 0;
       const chunks = [];
@@ -10761,10 +10892,9 @@ var BanklinkV2 = class {
         if (current.kid !== old.kid) throw new KeyMismatchError();
         const pending = await this.keys.pending();
         if (pending && pending.kid !== next.kid) throw new KeyMismatchError();
-        if (!pending) await this.http("/keys/rotate", "POST", signKeyRegistration(next, current.orgId), opts2.signal);
+        if (!pending) await this.http("/keys/rotate", "POST", signKeyRegistration(next, current.orgId), opts2.signal, { "Banklink-Rotate-Scope": "own" });
         for (const p of await this.profiles.list()) {
-          if (p.kid === next.kid) continue;
-          if (p.kid !== old.kid) throw new KeyMismatchError();
+          if (p.kid !== old.kid) continue;
           const env = await this.http(`/profiles/${segment(p.id)}/envelope`, "GET", void 0, opts2.signal);
           if (env.profileId !== p.id || env.kid !== old.kid || env.bankId !== p.bankId || !Number.isSafeInteger(env.credentialVersion)) throw new TicketInvalidError();
           let out;
@@ -10778,7 +10908,9 @@ var BanklinkV2 = class {
         result = await this.http("/keys/rotate/complete", "POST", {}, opts2.signal);
       }
       this.seed = newSeed;
-      if (opts2.rollDataKeys) for (const p of await this.profiles.list()) await this.profiles.verify(p.id, opts2);
+      if (opts2.rollDataKeys) {
+        for (const p of await this.profiles.list()) if (p.kid === next.kid) await this.profiles.verify(p.id, opts2);
+      }
       return result;
     },
     /**
@@ -10828,13 +10960,57 @@ var BanklinkV2 = class {
     u.hash = "";
     return u;
   }
+  /**
+   * The key ids the configured seed can have: its suite's first, then the other suite's (a key registered
+   * before post-quantum was the default). Empty without a configured key.
+   */
+  async ownKids() {
+    const kids = [];
+    for (const suite of this.suite === 2 ? [2, 1] : [1, 2]) {
+      let k;
+      try {
+        k = await this.local(void 0, void 0, suite);
+      } catch (e) {
+        if (e instanceof KeyRequiredError) return [];
+        throw e;
+      }
+      kids.push(k.kid);
+      k.encPriv.fill(0);
+      k.sigPriv.fill(0);
+    }
+    return kids;
+  }
+  /**
+   * Creates a hosted request locked to `customerKeyId`, or else to this client's own key: a workspace may
+   * hold several keys, and the API's default isn't necessarily this one. A seed registered under neither
+   * suite's key id is not one of the workspace's keys (KeyMismatchError, nothing created).
+   */
+  async createHosted(path, input) {
+    if (input.customerKeyId !== void 0) return [await this.http(`/${path}`, "POST", input), input];
+    const kids = await this.ownKids();
+    if (!kids.length) return [await this.http(`/${path}`, "POST", input), input];
+    for (const kid of kids) {
+      const named = { ...input, customerKeyId: kid };
+      try {
+        return [await this.http(`/${path}`, "POST", named), named];
+      } catch (e) {
+        if (!(e instanceof CeremonyError2 && e.code === "customer_key_not_found")) throw e;
+      }
+    }
+    throw new KeyMismatchError();
+  }
   hostedRequests(path) {
     const kind = path === "link-requests" ? "link" : "access";
     return {
-      create: async (input) => {
-        const r = await this.http(`/${path}`, "POST", input);
+      create: async (given) => {
+        const requested = kind === "link" ? { ...given, fetchTransactions: given.fetchTransactions === void 0 ? true : given.fetchTransactions } : given;
+        const [r, input] = await this.createHosted(path, requested);
         try {
-          return await this.bindHosted(r, kind, { expected: input.customerKeyId });
+          const bound = await this.bindHosted(r, kind, { expected: input.customerKeyId });
+          if (kind === "link" && bound.fetchTransactions === true !== input.fetchTransactions) {
+            throw new CeremonyError2("hosted_fetch_mismatch");
+          }
+          return bound;
         } catch (e) {
           await this.http(`/${path}/${segment(r.id)}`, "DELETE").catch(() => {
           });
@@ -10846,8 +11022,8 @@ var BanklinkV2 = class {
         await this.http(`/${path}/${segment(id2)}`, "DELETE");
       },
       /**
-       * The completed request's result, opened with your key: the account list for a link request,
-       * the transactions for an access request. One collection only, within 24 hours of completion.
+       * Open the first fetch, or the account list for setup-only links, with your own key.
+       * One collection only, within 24 hours of completion.
        */
       result: async (id2) => {
         const r = await this.hostedRequests(path).get(id2);
@@ -10855,14 +11031,21 @@ var BanklinkV2 = class {
         const keys = await this.local(void 0, r.customerKeyId ?? (await this.keys.current()).kid);
         const orgId = await this.org();
         const hosts = await this.hosts(AbortSignal.timeout(this.options.requestTimeoutMs ?? 1e4));
-        const state = await this.http(`/jobs/${segment(r.jobId)}`);
+        const syncLink = r.kind === "link" && r.fetchTransactions === true;
+        const state = await this.http(
+          `/jobs/${segment(r.jobId)}`,
+          "GET",
+          void 0,
+          void 0,
+          syncLink ? { "Banklink-Hosted-Result": "sync" } : void 0
+        );
         if (state.jobId !== r.jobId || state.status !== "completed" || !state.sealedResult || !state.ticket) throw new CeremonyError2("result_unavailable");
         try {
           const t = verifyTicket(
             state.ticket,
             state.ticketSig,
             hosts,
-            { orgId, profileId: r.profileId, bankId: state.ticket.bankId, operation: r.kind === "link" ? "link" : "sync", releaseMode: "fields", credentialVersion: null },
+            { orgId, profileId: r.profileId, bankId: state.ticket.bankId, operation: r.kind === "link" && !syncLink ? "link" : "sync", releaseMode: "fields", credentialVersion: null },
             { now: () => new Date(Date.parse(state.ticket.issuedAt)) }
           );
           if (t.jobId !== r.jobId || r.bankId && t.bankId !== r.bankId) throw new TicketInvalidError();
@@ -10873,7 +11056,7 @@ var BanklinkV2 = class {
       }
     };
   }
-  /** Hosted links that save a profile: the customer signs in on link.banklink.co.za; you sync the profile later. */
+  /** Hosted links save a profile and fetch in one sign-in. Use sync only for subsequent refreshes. */
   linkRequests = this.hostedRequests("link-requests");
   /** Hosted one-off fetches: nothing is saved; collect the transactions with `result()`. */
   accessRequests = this.hostedRequests("access-requests");
@@ -10885,11 +11068,12 @@ var BanklinkV2 = class {
     create: async (input) => {
       input = { ...input, fields: this.sendable(input.fields) };
       const info = await this.keys.current(), keys = await this.local(void 0, info.kid), id2 = (0, import_node_crypto.randomUUID)();
-      const envelope = await createEnvelope({ v: 1, fields: input.fields }, { orgId: info.orgId, profileId: id2, bankId: input.bank, credentialVersion: 1 }, keys);
       let data;
       try {
+        const pending = await this.wantsChooser(input.bank, "link", input, input.signal);
+        const envelope = await createEnvelope(pending ? { v: 2, fields: input.fields, accounts: { v: 1, pending: true } } : { v: 1, fields: input.fields }, { orgId: info.orgId, profileId: id2, bankId: input.bank, credentialVersion: 1 }, keys);
         const req = await this.http("/profiles", "POST", { profileId: id2, bankId: input.bank, ...input.nickname ? { nickname: input.nickname } : {}, envelope }, input.signal);
-        data = await this.execute(req, keys, info.orgId, { profileId: id2, bankId: input.bank, operation: "link", version: 1 }, input);
+        data = await this.execute(req, keys, info.orgId, { profileId: id2, bankId: input.bank, operation: "link", version: 1 }, input, void 0, void 0, false, pending);
       } catch (e) {
         try {
           await this.http(`/profiles/${segment(id2)}`, "DELETE");
@@ -10922,13 +11106,20 @@ var BanklinkV2 = class {
   sendable(fields) {
     return isTestKey(this.options.apiKey) ? sandboxFields(fields) : fields;
   }
+  /** Whether to send a chooser: a sync needs the bank's `accountChoice`, a link its `rememberedChoice`. */
+  async wantsChooser(bankId, operation, opts2, signal) {
+    if (!opts2.onAccountChoice || operation !== "sync" && operation !== "link") return false;
+    if (opts2.accounts?.length) throw new CeremonyError2("invalid_options");
+    const banks = await this.http("/banks", "GET", void 0, signal), b = banks.find((x) => x.bankId === bankId);
+    return operation === "sync" ? b?.accountChoice === true : b?.rememberedChoice === true;
+  }
   async saved(id2, operation, opts2) {
     const info = await this.keys.current(), keys = await this.local(void 0, info.kid), p = await this.http(`/profiles/${segment(id2)}`);
     if (p.id !== id2) throw new TicketInvalidError();
     const req = await this.http(`/profiles/${segment(id2)}/${operation === "link" ? "verify" : "sync"}`, "POST", {}, opts2.signal);
     return this.execute(req, keys, info.orgId, { profileId: id2, bankId: p.bankId, operation, version: p.credentialVersion }, opts2);
   }
-  async execute(req, keys, orgId, expect, opts2, fields, rekeyTo, oneOffKey = false) {
+  async execute(req, keys, orgId, expect, opts2, fields, rekeyTo, oneOffKey = false, decided) {
     let last = "";
     const status = (s) => {
       const k = JSON.stringify(s);
@@ -10960,20 +11151,24 @@ var BanklinkV2 = class {
         signal.removeEventListener("abort", abort);
       }
     };
+    let chooser;
     try {
       status({ stage: "preparing" });
       check();
+      if (opts2.onAccountChoice && (expect.operation === "sync" || expect.operation === "link")) {
+        if (decided ?? await this.wantsChooser(expect.bankId, expect.operation, opts2, signal)) chooser = generateChooserKeys({ postQuantum: this.options.postQuantum !== false });
+      }
       const hosts = await this.hosts(signal);
       let built;
       try {
         if (req.profile?.id !== expect.profileId || req.profile?.bankId !== expect.bankId || req.operation !== expect.operation || req.releaseMode !== (fields ? "fields" : "dek") || req.credential?.credentialVersion !== (expect.version ?? void 0) || req.expiresAt !== req.ticket.expiresAt) throw new TicketInvalidError();
-        built = await customerBuildRelease(req, keys, { orgId, expect, fields, rekeyTo, request: expect.operation === "rekey" ? void 0 : { ...opts2.accounts ? { accounts: opts2.accounts } : {}, ...opts2.fromDate ? { fromDate: opts2.fromDate } : {}, ...opts2.toDate ? { toDate: opts2.toDate } : {} } }, { hosts, requirePostQuantum: this.options.postQuantum !== false });
+        built = await customerBuildRelease(req, keys, { orgId, expect, fields, rekeyTo, ...chooser ? { chooser: { encPub: chooser.encPub } } : {}, request: expect.operation === "rekey" ? void 0 : { ...opts2.accounts ? { accounts: opts2.accounts } : {}, ...opts2.fromDate ? { fromDate: opts2.fromDate } : {}, ...opts2.toDate ? { toDate: opts2.toDate } : {} } }, { hosts, requirePostQuantum: this.options.postQuantum !== false });
       } catch {
         throw new TicketInvalidError();
       }
       await this.http(`/jobs/${segment(req.jobId)}/release`, "POST", oneOffKey ? { ...built.response, customer: publicPart(keys) } : built.response, signal);
       status({ stage: "signing_in" });
-      let otpCount = 0, poll = this.options.pollIntervalMs ?? 250;
+      let otpCount = 0, chosen = false, poll = this.options.pollIntervalMs ?? 250;
       const maxPoll = Math.max(poll, 2e3);
       for (; ; ) {
         check();
@@ -11001,6 +11196,34 @@ var BanklinkV2 = class {
           check();
           const sealedRelease = await customerBuildOtpRelease(built.ticket, otp);
           await this.http(`/jobs/${segment(req.jobId)}/otp`, "POST", { sealedRelease }, signal);
+        } else if (state.status === "awaiting_account_choice" && chooser && opts2.onAccountChoice) {
+          if (!chosen) {
+            let list;
+            try {
+              list = await customerOpenAccounts(state.sealedAccounts, chooser, built.ticketHash, req.jobId);
+            } catch {
+              throw new TicketInvalidError();
+            }
+            const expiresAt = list.choiceExpiresAt;
+            status({ stage: "awaiting_account_choice", expiresAt });
+            const left = Date.parse(expiresAt) - Date.now();
+            if (!(left > 0)) throw new CeremonyError2("choice_expired");
+            let timer;
+            const answer = await Promise.race([bounded(() => opts2.onAccountChoice(list.accounts.map((a) => ({ ...a })), { ...list.max !== void 0 ? { max: list.max } : {}, expiresAt })), new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new CeremonyError2("choice_expired")), left);
+            })]).finally(() => clearTimeout(timer));
+            check();
+            const known = new Set(list.accounts.map((a) => a.ref));
+            const isObj = typeof answer === "object" && answer !== null && !Array.isArray(answer);
+            const refs = isObj ? answer.accounts : answer;
+            const remember = isObj ? answer.remember : void 0;
+            if (isObj && Object.keys(answer).some((k) => k !== "accounts" && k !== "remember")) throw new CeremonyError2("choice_invalid");
+            if (remember !== void 0 && typeof remember !== "boolean") throw new CeremonyError2("choice_invalid");
+            if (!Array.isArray(refs) || !refs.length || new Set(refs).size !== refs.length || refs.some((r) => typeof r !== "string" || !known.has(r)) || list.max !== void 0 && refs.length > list.max) throw new CeremonyError2("choice_invalid");
+            const sealedRelease = await customerBuildChoiceRelease(built.ticket, refs, remember === void 0 ? {} : { remember });
+            await this.http(`/jobs/${segment(req.jobId)}/choice`, "POST", { sealedRelease }, signal);
+            chosen = true;
+          }
         } else if (state.status === "expired") throw new JobExpiredError();
         else if (state.status === "failed") throw error(state.error?.code);
         else if (state.status === "cancelled") throw new CeremonyError2("cancelled");
@@ -11024,6 +11247,8 @@ var BanklinkV2 = class {
       if (signal.aborted) throw new CeremonyError2(opts2.signal?.aborted ? "cancelled" : "timeout");
       if (e instanceof CeremonyError2) throw e;
       throw new CeremonyError2("operation_failed");
+    } finally {
+      chooser?.encPriv.fill(0);
     }
   }
 };
