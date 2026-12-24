@@ -154,12 +154,27 @@ class Profiles(_Resources):
         return self._job("verify", profile_id, options._payload() if options is not None else {}, options=options)
 
 
-class HostedRequests(_Resources):
+class _HostedResults(_Resources):
+    def get(self, request_id: str) -> dict[str, Any]:
+        return self._call("get", request_id)
+
+    def result(self, request_id: str) -> dict[str, Any]:
+        """Collect and decrypt a completed request's result with its original key.
+
+        Call it again if it fails on the way: the result is there until this has opened it once.
+        """
+        return self._call("result", request_id)
+
+    def revoke(self, request_id: str) -> None:
+        self._call("revoke", request_id)
+
+
+class HostedRequests(_HostedResults):
     def create(
         self, *, reference: str, bank_id: str | None = None, customer_key_id: str | None = None,
         date_from: str | None = None, date_to: str | None = None, expires_at: str | None = None,
         redirect_url: str | None = None, webhook_url: str | None = None,
-        fetch_transactions: bool | None = None, customization: str | None = None,
+        fetch_transactions: bool | None = None, customization: str | None = None, banking_profile: str | None = None,
     ) -> dict[str, Any]:
         """Create a hosted request and return its URL and metadata.
 
@@ -174,21 +189,41 @@ class HostedRequests(_Resources):
             reference=reference, bankId=bank_id, customerKeyId=customer_key_id,
             dateFrom=date_from, dateTo=date_to, expiresAt=expires_at,
             redirectUrl=redirect_url, webhookUrl=webhook_url, fetchTransactions=fetch_transactions,
-            customization=customization,
+            customization=customization, bankingProfile=banking_profile,
         ))
 
-    def get(self, request_id: str) -> dict[str, Any]:
-        return self._call("get", request_id)
 
-    def result(self, request_id: str) -> dict[str, Any]:
-        """Collect and decrypt a completed request's result with its original key.
+class VerifyRequests(_HostedResults):
+    def collect(self, request_id: str) -> dict[str, Any]:
+        """Open the result without confirming delivery."""
+        return self._call("collect", request_id)
 
-        Call it again if it fails on the way: the result is there until this has opened it once.
-        """
-        return self._call("result", request_id)
+    def evaluate(self, template: Mapping[str, Any], record: Mapping[str, Any], rent_cents: int | None = None) -> list[dict[str, Any]]:
+        """Apply a rental template locally to a collected record. Makes no API call."""
+        return self._call("evaluate", dict(template), dict(record), rent_cents)
 
-    def revoke(self, request_id: str) -> None:
-        self._call("revoke", request_id)
+    def acknowledge(self, job_id: str) -> None:
+        """Confirm a durable save. Retry this step alone after a lost response."""
+        self._call("acknowledge", job_id)
+
+    def save_result(self, request_id: str, save: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """Upsert by jobId in a synchronous callback. Raise if the write fails."""
+        record = self.collect(request_id)
+        job_id = record["jobId"]
+        if save(record) is not None:
+            raise ValueError("The save callback must finish synchronously and return None")
+        self.acknowledge(job_id)
+        return record
+
+    def create(
+        self, *, purpose: str, reference: str, date_from: str, date_to: str,
+        customer_key_id: str | None = None, expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Request one period for the agreed purpose. Keep review rules in your application."""
+        return self._call("create", _present(
+            purpose=purpose, reference=reference, dateFrom=date_from, dateTo=date_to,
+            customerKeyId=customer_key_id, expiresAt=expires_at,
+        ))
 
 
 class BanklinkV2:
@@ -215,6 +250,7 @@ class BanklinkV2:
         self.profiles = Profiles(self._bridge, "profiles")
         self.link_requests = HostedRequests(self._bridge, "linkRequests")
         self.access_requests = HostedRequests(self._bridge, "accessRequests")
+        self.verify_requests = VerifyRequests(self._bridge, "verifyRequests")
 
     def __enter__(self) -> BanklinkV2:
         return self

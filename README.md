@@ -1,6 +1,6 @@
 # Banklink Python SDK
 
-Official Python SDK (0.6.0) for the [Banklink](https://banklink.co.za) Open Finance API. Fetch data from South African bank accounts with v1 or with customer-held keys in v2.
+Official Python SDK (0.7.0) for the [Banklink](https://banklink.co.za) Open Finance API. Fetch data from South African bank accounts with v1 or with customer-held keys in v2.
 
 ## Install
 
@@ -181,6 +181,49 @@ access_request = client.requests.create_access(
 
 print(link_request.url, access_request.url)
 ```
+
+## Verify a rental application (enabled workspaces)
+
+In **Verify → Rules**, select the checks, then **Export rules**. Keep that template and the monthly
+rent in cents with the application. Use the original registered customer key. A Verify-only key for
+this example needs `verify:requests:read`, `verify:results:read` and `verify:results:ack`.
+The website creating links can use a separate `verify:requests:create` key and the public customer
+key ID. Only send the complete SDK link to the intended applicant.
+
+```python
+request = client.verify_requests.create(
+    purpose="rental_application", reference=reference, date_from=date_from,
+    date_to=date_to, customer_key_id=customer_key_id,
+)
+# Send request["url"] privately. Keep request["id"] with the application.
+```
+
+Use `verify_requests.get` with the request ID to check its status, or `verify_requests.revoke` to cancel a pending request.
+Once the API request is completed, save by job ID. In this example `cases.upsert` is your own durable
+database operation. The synchronous callback must return None after commit and raise an error if the write fails.
+
+```python
+import json
+
+with open("banklink-rental-rules.json") as file:
+    template = json.load(file)
+
+def save(record):
+    checks = client.verify_requests.evaluate(template, record, rent_cents)
+    cases.upsert(record["jobId"], record, template, rent_cents, checks)
+
+client.verify_requests.save_result(request_id, save)
+```
+
+The callback receives the opened records, consent, request period and job ID. Treat this as private
+data. Evaluation runs locally. Each check returns `meets`, `does_not_meet` or `cant_tell`, with
+a reason and note. No decision is made. Evaluate the saved record again without another bank call.
+Templates are restricted to the rental purpose and never contain applicant details or a rent amount.
+
+If the write fails, retry `verify_requests.save_result` for the same request within 24 hours of completion.
+If a saved job only needs confirmation, call `verify_requests.acknowledge` with its saved job ID.
+For separate steps use `collect`, save, then `acknowledge`. The original `result` method still
+confirms on opening. Never issue another paid request just to retry saving.
 
 ## Verifying webhooks
 

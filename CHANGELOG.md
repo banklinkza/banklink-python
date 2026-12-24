@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 — 2026-12-24
+
+- Use `verify_requests.create`, `get` and `revoke` for one-time Verify requests. Use `result` to confirm delivery on opening. Requires a Verify-enabled workspace.
+- In Verify-enabled workspaces, `verify_requests.save_result` waits for your application to save a result before confirming delivery. Use `collect` and `acknowledge` for separate steps.
+- `verify_requests.evaluate` applies exported rental checks to a collected record locally. Each check returns an answer and an explanation. Decisions remain manual.
+
 ## 0.6.0 — 2026-12-24
 
 - A lost reply no longer loses a paid v2 fetch. The client asks the API to keep a finished result and
