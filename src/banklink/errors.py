@@ -43,9 +43,16 @@ class WebhookSignatureError(BanklinkError):
 
 
 class CeremonyError(BanklinkError):
-    """Banklink v2 error with a stable code and, for rate limits, a retry delay."""
+    """Banklink v2 error with a stable code and, for rate limits, a retry delay.
 
-    def __init__(self, code: str, status: int = 0, retry_after: float | None = None) -> None:
+    ``job_id`` is the job the error is about, once there was one. Keep it with your own
+    record of the fetch: ``profiles.result(job_id)`` says how the job ended, and returns its
+    result if it finished and you never received it.
+    """
+
+    def __init__(
+        self, code: str, status: int = 0, retry_after: float | None = None, job_id: str | None = None,
+    ) -> None:
         messages = {
             "node_required": "Banklink v2 requires Node.js 22 or later on PATH.",
             "bridge_missing": "The Banklink v2 runtime is missing. Install the published wheel or build it from source.",
@@ -55,6 +62,7 @@ class CeremonyError(BanklinkError):
         }
         super().__init__(status, code, messages.get(code, code))
         self.retry_after = retry_after
+        self.job_id = job_id
 
 
 class KeyRequiredError(CeremonyError):
@@ -113,4 +121,6 @@ def v2_error(event: dict) -> CeremonyError:
         "hosted_url_invalid": HostedUrlInvalidError,
     }.get(code, CeremonyError)
     delay = event.get("retryAfterMs")
-    return error_type(code, event["status"], retry_after=None if delay is None else delay / 1000)
+    return error_type(
+        code, event["status"], retry_after=None if delay is None else delay / 1000, job_id=event.get("jobId"),
+    )

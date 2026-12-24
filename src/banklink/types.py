@@ -73,6 +73,8 @@ class HostedRequest:
     last_error: Optional[str] = None
     delivery_error: Optional[str] = None
     """Set when the bank fetch succeeded but a webhook/email delivery failed."""
+    customization: Optional[str] = None
+    """The link customization's name; ``None`` means your default."""
 
 
 @dataclass(frozen=True)

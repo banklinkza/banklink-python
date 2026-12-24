@@ -134,6 +134,17 @@ class Profiles(_Resources):
             payload.update(options._payload())
         return self._job("syncOnce", payload, options=options)
 
+    def result(self, job_id: str) -> dict[str, Any]:
+        """Collect a job's result that never reached you.
+
+        ``job_id`` is on the error that ``sync``, ``verify``, ``sync_once`` or a hosted ``result``
+        raised. Contacts no bank and costs nothing. The result is there for 15 minutes after the job
+        finished (24 hours for a hosted one), or until it has been opened once. Raises what ended a
+        job that has none, and ``job_not_finished`` while it is still running. After ``sync_once``,
+        only the client that made the call can open it, before it is closed.
+        """
+        return self._call("result", job_id)
+
     def sync(self, profile_id: str, *, options: JobOptions | None = None) -> Any:
         """Authorise and decrypt a fetch with the saved connection's customer key."""
         return self._job("sync", profile_id, options._payload() if options is not None else {}, options=options)
@@ -148,7 +159,7 @@ class HostedRequests(_Resources):
         self, *, reference: str, bank_id: str | None = None, customer_key_id: str | None = None,
         date_from: str | None = None, date_to: str | None = None, expires_at: str | None = None,
         redirect_url: str | None = None, webhook_url: str | None = None,
-        fetch_transactions: bool | None = None,
+        fetch_transactions: bool | None = None, customization: str | None = None,
     ) -> dict[str, Any]:
         """Create a hosted request and return its URL and metadata.
 
@@ -156,18 +167,24 @@ class HostedRequests(_Resources):
         will lock the login to. Send it unchanged. Pass ``customer_key_id`` for the
         strongest binding. Saved links fetch transactions during sign-in by default.
         Set fetch_transactions=False for a setup-only link. Omit it for one-off access.
+        ``customization`` names one of your link customizations (how the hosted page
+        looks and reads); omitted, your ``default`` applies.
         """
         return self._call("create", _present(
             reference=reference, bankId=bank_id, customerKeyId=customer_key_id,
             dateFrom=date_from, dateTo=date_to, expiresAt=expires_at,
             redirectUrl=redirect_url, webhookUrl=webhook_url, fetchTransactions=fetch_transactions,
+            customization=customization,
         ))
 
     def get(self, request_id: str) -> dict[str, Any]:
         return self._call("get", request_id)
 
     def result(self, request_id: str) -> dict[str, Any]:
-        """Collect and decrypt a completed request's result with its original key."""
+        """Collect and decrypt a completed request's result with its original key.
+
+        Call it again if it fails on the way: the result is there until this has opened it once.
+        """
         return self._call("result", request_id)
 
     def revoke(self, request_id: str) -> None:

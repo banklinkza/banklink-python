@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0 — 2026-12-24
+
+- A lost reply no longer loses a paid v2 fetch. The client asks the API to keep a finished result and
+  confirms it once it has opened it. While a job runs, a status check that fails on the way is
+  repeated for about half a minute. Before, the first failure ended the job.
+- `profiles.result(job_id)` returns a finished result that never reached you. It contacts no bank and
+  costs nothing. You have 15 minutes after the job finished, or 24 hours for a hosted request.
+  `job_id` is on every `CeremonyError` raised once a job existed. After `sync_once`, call it before
+  you close the client. `link_requests.result(id)` and `access_requests.result(id)` can be called
+  again too. Needs an API with `Banklink-Keep-Result`.
+- `verify_webhook_signature` and `construct_event` raise `ValueError` when the secret is empty. An
+  unset environment variable used to accept webhooks anyone could sign.
+- `customization` on `link_requests.create` / `access_requests.create` (v2) and
+  `requests.create_link` / `requests.create_access` (v1): the name of one of your link
+  customizations, which sets how the hosted page looks and reads. Omitted, your `default`
+  applies; an unknown name is `customization_not_found`. `HostedRequest.customization`
+  returns the name.
+- Test logins `user_one_fails` (one of three accounts can't be read) and `user_password_changed`
+  (every fetch after the link fails with `bank_login_failed`).
+
 ## 0.5.0 — 2026-12-12
 
 - Saved hosted links now fetch transactions in the same sign-in. Collect the first batch with `link_requests.result(id)`. Use `fetch_transactions=False` for account setup only. Successful live fetches use credits. The bundled v2 runtime is built from `@banklink/sdk` 0.9.0.

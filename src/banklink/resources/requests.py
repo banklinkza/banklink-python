@@ -27,6 +27,7 @@ def _parse_request(raw: Dict[str, Any]) -> HostedRequest:
         completed_at=data.get("completed_at"),
         last_error=data.get("last_error"),
         delivery_error=data.get("delivery_error"),
+        customization=data.get("customization"),
     )
 
 
@@ -41,14 +42,17 @@ class Requests:
 
         Takes the API's snake_case fields: ``reference``, ``destinations``, and
         optionally ``name``, ``bank_id``, ``return_options``, ``save_data``,
-        ``expires_at`` and ``redirect_url``. Live requests need a verified link
-        profile (else :class:`OrgNotVerifiedError`), and webhook and redirect
-        URLs must be https on the verified domain.
+        ``expires_at``, ``redirect_url`` and ``customization`` (the name of one
+        of your link customizations; omitted, your ``default`` applies, and an
+        unknown name raises ``customization_not_found``). Live requests need a
+        verified link profile (else :class:`OrgNotVerifiedError`), and webhook
+        and redirect URLs must be https on the verified domain.
         """
         return _parse_request(self._client.post("/link-requests", body=params))
 
     def create_access(self, **params: Any) -> HostedRequest:
-        """Create a non-persistent access request."""
+        """Create a non-persistent access request. Takes the same fields as
+        :meth:`create_link`, except ``save_data``."""
         return _parse_request(self._client.post("/access-requests", body=params))
 
 

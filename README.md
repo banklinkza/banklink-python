@@ -1,6 +1,6 @@
 # Banklink Python SDK
 
-Official Python SDK for the [Banklink](https://banklink.co.za) Open Finance API. Fetch data from South African bank accounts with v1 or with customer-held keys in v2.
+Official Python SDK (0.6.0) for the [Banklink](https://banklink.co.za) Open Finance API. Fetch data from South African bank accounts with v1 or with customer-held keys in v2.
 
 ## Install
 
@@ -38,8 +38,10 @@ For a saved connection, back up a seed before registering it with
 `client.keys.init(seed)`. Relink with `client.profiles.create()` or
 `client.link_requests.create()`. Load the seed as `key` for later refreshes.
 
-From 0.5.0, saved hosted links fetch transactions for all accounts during sign-in.
-Collect the first batch once, within 24 hours of completion.
+From 0.5.0, saved hosted links fetch transactions during sign-in by default.
+The first fetch and later refreshes respect the accounts selected on the hosted page.
+A bank without account choice returns all accounts.
+Collect the first batch within 24 hours of completion. If the call fails on the way, call it again.
 
 ```python
 link = client.link_requests.create(reference="customer-4821", fetch_transactions=True)
@@ -49,10 +51,18 @@ data = result["data"]
 profile_id = result["profileId"]
 ```
 
+Pass `customization="lending_v1"` to use one of your
+[link customizations](https://docs.banklink.co.za/v2/hosted-links#customize-the-hosted-page)
+for the hosted page; without it, your `default` applies.
+
 Each successful live fetch costs one credit per started ten accounts, or one credit
 for all accounts on trial. Call `client.profiles.sync(profile_id)` only for a later
-refresh. For setup alone or remembered FNB account selection, use
+refresh. For setup alone, use
 `fetch_transactions=False`. Omit this option for one-time access requests.
+
+If a fetch ends with `transport_error` or `timeout`, it may have finished without you.
+`client.profiles.result(error.job_id)["data"]` returns its result again within 15 minutes, without
+contacting the bank and without another charge. After `sync_once`, call it before you close the client.
 
 Use the [Python v2 guide](https://docs.banklink.co.za/v2/python) for the full
 method reference, progress callbacks and hosted-result collection. The

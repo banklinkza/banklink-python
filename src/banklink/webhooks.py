@@ -32,7 +32,12 @@ def verify_webhook_signature(
     Pass the raw request body exactly as received, not re-serialised JSON.
     During a secret rotation the header carries two ``v1`` values; either
     matching is enough.
+
+    Raises ``ValueError`` when ``secret`` is empty: anyone can sign with an
+    empty secret, so a missing setting must not look like a working check.
     """
+    if not isinstance(secret, str) or not secret.strip():
+        raise ValueError("The webhook secret is empty. Set it to the whsec_ value from Settings.")
     if not header:
         return False
     body = payload.decode("utf-8") if isinstance(payload, bytes) else payload
